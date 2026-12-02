@@ -55,7 +55,7 @@ spec:
             - name: code-volume
               mountPath: /code
         - name: mcp-meta-indexer
-          image: ghcr.io/volontariapp/mcp-meta-indexer:sha-9a61191
+          image: ghcr.io/volontariapp/mcp-meta-indexer:sha-9c4beef
           imagePullPolicy: Always
           securityContext:
             allowPrivilegeEscalation: false
