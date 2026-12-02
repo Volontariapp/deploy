@@ -1,163 +1,168 @@
-# Monitoring & Observabilité
+# Monitoring and observability
 
-Ce dossier `deploy/infrastructure/monitoring/` centralise les ressources liées au monitoring et à l'observabilité du cluster Kubernetes.
+This folder (`infrastructure/monitoring/`) holds the monitoring and observability resources of the Kubernetes cluster: the Datadog agent, the dashboards and the monitors.
 
-## Datadog Agent
+## Datadog agent
 
-Le déploiement de l'Agent Datadog est géré via ArgoCD grâce au manifeste `datadog-agent-app.yaml`.
-Il déploie le chart Helm officiel (`datadog/datadog`) dans le namespace `datadog`.
+[`datadog-agent-app.yaml`](datadog-agent-app.yaml) is an ArgoCD Application (`datadog-agent-install`) that installs the official Helm chart `datadog/datadog` in the `datadog` namespace. It is not referenced under `infrastructure/argocd/apps/prod/`, so the root Application `bootstrap-prod` does not create it. The services send OTLP data to `datadog-agent-install.datadog.svc.cluster.local:4317`.
 
-### Clés et Sécurité (Sealed Secrets)
-Les clés API (et potentiellement APP) nécessaires à Datadog sont stockées de manière sécurisée et ne sont **jamais** commitées en clair. 
-Elles utilisent le mécanisme des **Sealed Secrets**. 
+Main settings: site `us5.datadoghq.com`, cluster name `volontariapp-cluster`, kube-state-metrics enabled, OTLP gRPC receiver on `0.0.0.0:4317`.
 
-Le secret chiffré est déployé dans le cluster pour être utilisé par ce chart Helm.
-> 📄 **Procédure de génération** : Référez-vous à la documentation dans `deploy/infrastructure/security/sealed-secrets/DATADOG_KEYS.md` pour savoir comment mettre à jour ou recréer les clés de manière sécurisée si nécessaire.
+### Keys (Sealed Secrets)
 
-### Installation / Mise à jour
-L'installation est gérée automatiquement par ArgoCD en se basant sur le fichier `datadog-agent-app.yaml`.
-La version du chart est figée via le paramètre `targetRevision` pour éviter toute mise à jour non planifiée. Pour mettre à jour l'Agent Datadog, incrémentez cette version dans une Pull Request.
+The API key is never committed in clear text. The chart reads it from the `datadog-keys` secret (`apiKeyExistingSecret`), deployed as a SealedSecret by [`infrastructure/security/sealed-secrets/datadog-keys-sealed.yaml`](../security/sealed-secrets/datadog-keys-sealed.yaml).
 
-## Collecte des Logs (Ticket 3.3)
+> To rotate or recreate the keys, follow [`infrastructure/security/sealed-secrets/DATADOG_KEYS.md`](../security/sealed-secrets/DATADOG_KEYS.md).
 
-La collecte des logs est activée au niveau du DaemonSet Datadog (`datadog.logs.enabled: true`) via lecture directe des fichiers journaux K3s / containerd (`containerCollectUsingFiles: true`).
+### Install and upgrade
 
-### Périmètre et Filtrage des Conteneurs
-Pour maîtriser les quotas d'ingestion et éviter le bruit :
-* **Inclusions (`containerIncludeLogs`)** : Seuls les namespaces applicatifs (`prod`, `dev`) sont collectés.
-* **Exclusions (`containerExcludeLogs`)** :
-  * Namespaces système & infra : `kube-system`, `argocd`, `traefik`, `cert-manager`, `datadog`.
-  * Agent Datadog lui-même : `name:datadog-agent`, `image:.*datadog.*`.
-  * InitContainers récurrents : `name:wait-for-.*`.
-  * Bases de données brutes : `name:.*-postgresql`, `name:.*redis.*`, `name:.*neo4j.*`, `image:.*postgres.*`, `image:.*redis.*`, `image:.*neo4j.*`.
+The chart version is pinned by `targetRevision` (currently `3.245.1`) to avoid unplanned upgrades. To upgrade the agent, bump this version in a pull request.
 
-### Corrélation Logs-Traces
-Les microservices utilisent `@volontariapp/logger` en format JSON en production (`production.config.json`). Le logger injecte automatiquement :
+## Log collection
+
+Logs are collected by the Datadog DaemonSet (`datadog.logs.enabled: true`), which reads the K3s / containerd log files directly (`containerCollectUsingFiles: true`).
+
+### Scope and container filtering
+
+To control ingestion volume and noise:
+* **Inclusions (`containerIncludeLogs`):** only the application namespaces (`prod`, `dev`).
+* **Exclusions (`containerExcludeLogs`):**
+  * System and infrastructure namespaces: `kube-system`, `argocd`, `traefik`, `cert-manager`, `datadog`.
+  * The Datadog agent itself: `name:datadog-agent`, `image:.*datadog.*`.
+  * Recurring init containers: `name:wait-for-.*`.
+  * Raw databases: `name:.*-postgresql`, `name:.*redis.*`, `name:.*neo4j.*`, `image:.*postgres.*`, `image:.*redis.*`, `image:.*neo4j.*`.
+
+### Log and trace correlation
+
+Microservices log in JSON in production with `@volontariapp/logger`, which adds:
 * `trace_id`
-* `dd.trace_id` (64-bit lower decimal)
-* `dd.span_id` (64-bit lower decimal)
+* `dd.trace_id` (lower 64 bits, decimal)
+* `dd.span_id` (lower 64 bits, decimal)
 
-L'Agent Datadog et les pipelines de parsing corrèlent nativement chaque ligne de log avec sa trace APM distribuée correspondante.
+Datadog uses these fields to link each log line to its distributed APM trace.
 
-## Dashboards Datadog (Tickets 4.1, 4.2 & 4.5)
+## Datadog dashboards
 
-Le dossier `dashboards/` contient les définitions JSON de nos tableaux de bord Datadog versionnés (Dashboard-as-Code) :
+The `dashboards/` folder holds the JSON definitions of the Datadog dashboards (dashboard as code). The titles in Datadog are in French.
 
-* **`dashboards/overview.json`** (Ticket 4.1) : Dashboard de santé globale et de performance de la plateforme.
-  * **Périmètre** : `api-gateway`, microservices `ms-*`, `ws-service` et runners (`outbox-*`, `worker-*`, `post-processor-*`).
-  * **Golden Signals** : Débit (hits/s), latence percentile (p50, p95, p99), et taux d'erreurs (%).
-  * **Filtres interactifs** : `$service` (par service).
+* **[`dashboards/overview.json`](dashboards/overview.json):** health and performance of the platform.
+  * **Scope:** `api-gateway`, `ms-*` microservices, `ws-service` and the runners (`outbox-*`, `worker-*`, `post-processor-*`).
+  * **Golden signals:** throughput (hits/s), latency percentiles (p50, p95, p99) and error rate (%).
+  * **Template variables:** `$service`.
 
-* **`dashboards/infra-db.json`** (Ticket 4.2) : Dashboard d'infrastructure et de persistance des données.
-  * **Périmètre** : Cluster Kubernetes (K3s), conteneurs / pods, bases relationnelles PostgreSQL, cache Redis, et volumes persistants (MinIO S3 / Neo4j).
-  * **Métriques clés** :
-    * **Kubernetes** : Statut des pods (running/pending), redémarrages de conteneurs, utilisation CPU totale et mémoire par pod.
-    * **PostgreSQL** : Connexions actives par service (`db`), débit de transactions (commits vs rollbacks), lignes lues/écrites, taille des bases sur disque.
-    * **Redis** : Mémoire résidente RSS vs allouée, débit de commandes (ops/s), clients connectés, ratio de cache hit vs miss.
-    * **Stockage persistant (PVC)** : Espace disque utilisé et taux d'occupation des volumes persistants par composant.
-  * **Filtres interactifs** : `$kube_namespace` (namespace K8s, par défaut `prod`), `$pod_name` (filtrage par pod), et `$db` (base de données).
+* **[`dashboards/infra-db.json`](dashboards/infra-db.json):** infrastructure and data persistence.
+  * **Scope:** the Kubernetes (K3s) cluster, containers and pods, PostgreSQL databases, Redis, and persistent volumes (MinIO S3, Neo4j).
+  * **Key metrics:**
+    * **Kubernetes:** pod status (running, pending), container restarts, total CPU and memory per pod.
+    * **PostgreSQL:** active connections per database (`db`), transaction throughput (commits and rollbacks), rows read and written, database size on disk.
+    * **Redis:** RSS versus allocated memory, command throughput (ops/s), connected clients, cache hit and miss ratio.
+    * **Persistent volumes (PVC):** used space and usage ratio per component.
+  * **Template variables:** `$kube_namespace` (default `prod`), `$pod_name` and `$db`.
 
-* **`dashboards/storage.json`** (Ticket 4.5) : Dashboard d'activité métier et du stockage de fichiers.
-  * **Périmètre** : Inscriptions (`ms-user`), événements (`ms-event`), publications (`ms-post`), participations (`ms-social`), et cycle de vie complet de `ms-storage`.
-  * **Métriques clés** :
-    * **Activité Produit (Golden Signals Métier)** : Inscriptions (signups), créations d'événements, publications créées, interactions sociales.
-    * **Stockage gRPC (`ms-storage`)** : Débit par RPC (`GetUploadUrl`, `ConfirmUpload`, `DeleteFile`, `GetFileMetadata`), latence p50/p95 et erreurs par méthode.
-    * **Sécurité & Pipeline Asynchrone** : Confirmations d'upload (SYNC vs ASYNC), libérations de fichiers, espace disque consommé par le stockage objet MinIO S3, et taille de la base `ms-storage`.
-  * **Filtres interactifs** : `$service` et `$kube_namespace`.
+* **[`dashboards/storage.json`](dashboards/storage.json):** product activity and file storage.
+  * **Scope:** signups (`ms-user`), events (`ms-event`), posts (`ms-post`), participations (`ms-social`), and the full lifecycle of `ms-storage`.
+  * **Key metrics:**
+    * **Product activity:** signups, events created, posts created, social interactions.
+    * **gRPC storage (`ms-storage`):** throughput per RPC (`GetUploadUrl`, `ConfirmUpload`, `DeleteFile`, `GetFileMetadata`), p50 and p95 latency, and errors per method.
+    * **Security and asynchronous pipeline:** upload confirmations (SYNC and ASYNC), file releases, MinIO S3 disk usage and size of the `ms-storage` database.
+  * **Template variables:** `$service` and `$kube_namespace`.
 
-* **`dashboards/async-flows.json`** (Ticket 4.3) : Dashboard dédié aux flux asynchrones, à l'outbox et aux files de messages.
-  * **Périmètre** : Outbox transactionnelle SQL (`outbox-*`), workers et jobs BullMQ (`worker-*`), Redis Streams (`shared-infra`), Dead Letter Queues (DLQ), post-processors (`post-processor-*`), et relai WebSocket (`ws-service`).
-  * **Métriques clés** :
-    * **Indicateurs Clés & Alertes** : Messages en Dead Letter Queue (DLQ), débit global outbox, débit global des workers, débit des post-processors et volume total d'erreurs asynchrones.
-    * **Outbox Transactionnelle** : Débit de dépilage par service (req/s), erreurs de dépilage, latence p50/p95 et top des méthodes outbox les plus sollicitées.
-    * **Jobs BullMQ** : Débit d'exécution par worker (jobs/s), erreurs et échecs (`job_audit FAILED`), latence p95 et top des handlers de jobs exécutés.
-    * **Redis Streams & DLQ** : Débit global de commandes Redis (ops/s), flux des Dead Letter Queues (`*-dlq`), mémoire Redis RSS (MiB) et clients connectés.
-    * **Post-Processing & WebSocket** : Débit d'absorption des post-processors (event/s), sagas bloquées / erreurs, latence p50/p95 et diffusion temps réel via `ws-service`.
-  * **Filtres interactifs** : `$service` et `$kube_namespace`.
+* **[`dashboards/request-flow.json`](dashboards/request-flow.json):** end-to-end request path (see the table below).
+  * **Template variables:** `$service` and `$env`.
 
-## Status Page Interne & Guide Opérationnel de l'Équipe (Ticket 4.4)
+* **[`dashboards/async-flows.json`](dashboards/async-flows.json):** asynchronous flows, outbox and message queues.
+  * **Scope:** SQL transactional outbox (`outbox-*`), BullMQ workers and jobs (`worker-*`), Redis Streams (`shared-infra`), dead letter queues (DLQ), post-processors (`post-processor-*`) and the WebSocket relay (`ws-service`).
+  * **Key metrics:**
+    * **Key indicators:** messages in DLQ, global outbox throughput, global worker throughput, post-processor throughput and total asynchronous errors.
+    * **Transactional outbox:** dequeue throughput per service (req/s), dequeue errors, p50 and p95 latency, and the busiest outbox methods.
+    * **BullMQ jobs:** execution throughput per worker (jobs/s), errors and failures (`job_audit FAILED`), p95 latency and the most executed job handlers.
+    * **Redis Streams and DLQ:** global Redis command throughput (ops/s), dead letter queue streams (`*-dlq`), Redis RSS memory (MiB) and connected clients.
+    * **Post-processing and WebSocket:** post-processor absorption throughput (events/s), stuck sagas and errors, p50 and p95 latency, and real-time delivery through `ws-service`.
+  * **Template variables:** `$service`, `$env` and `$kube_namespace`.
 
-Conformément aux décisions d'architecture d'observabilité, la « status page » de la plateforme Volontariapp est centralisée en interne directement sous Datadog sous forme d'une **Dashboard List** épinglée, évitant la dépendance et les coûts d'un service tiers externe.
+## Internal status page and team guide
 
-> 🔗 **Accès direct à la Status Page de l'équipe** : [**Datadog — Dashboard List Volontariapp**](https://us5.datadoghq.com/dashboard/lists/manual/43251)
+The status page of the platform lives in Datadog as a pinned **Dashboard List**, which avoids depending on (and paying for) an external service.
 
-### 1. Tableau Récapitulatif des Dashboards de la Status Page
+> **Direct link to the team status page:** [Datadog, Volontariapp Dashboard List](https://us5.datadoghq.com/dashboard/lists/manual/43251)
 
-| Dashboard | Source (Dashboard-as-Code) | Rôle & Périmètre | Quand le consulter ? |
+### 1. Dashboards of the status page
+
+| Dashboard | Source (dashboard as code) | Role and scope | When to open it |
 | :--- | :--- | :--- | :--- |
-| **Vue d'ensemble — Plateforme** | [`dashboards/overview.json`](dashboards/overview.json) | **Santé globale & Golden Signals** : débit global HTTP & gRPC, latence médiane (p50) et critique (p95), volume d'erreurs par microservice et runner. | **Au quotidien** et en **première intention** lors de toute alerte. |
-| **Infrastructure & Bases de Données** | [`dashboards/infra-db.json`](dashboards/infra-db.json) | **Persistance & Conteneurs** : statut des pods (CrashLoops, redémarrages), CPU/RAM, connexions & transactions PostgreSQL par service, métriques Redis (`shared-infra`), et occupation des volumes PVCs. | En cas de lenteur applicative, de saturation de connexion DB ou de pod instable. |
-| **Métier & Stockage de Fichiers** | [`dashboards/storage.json`](dashboards/storage.json) | **Activité Produit & Cycle de Vie S3** : volumétrie métier (signups, events, posts, interactions), suivi des uploads gRPC `ms-storage`, scans antivirus et espace MinIO S3. | Pour suivre l'adoption produit et diagnostiquer les échecs de traitement de médias. |
-| **Flux des Requêtes** | [`dashboards/request-flow.json`](dashboards/request-flow.json) | **Parcours bout en bout** : Service Map (api-gateway vers ms-* en gRPC, runners, ws-service), débit, latence et erreurs par étage. Pour la cascade d'une `trace_id`, passer par "View related traces" depuis un widget en anomalie. Section asynchrone construite sur les spans `Consumer` et `Producer` : pour chaque type d'événement (`@type`), le service qui l'émet (outbox) et ceux qui le consomment (post-processors, workers, ws-service), avec débit et erreurs. La Service Map ne relie pas ces sauts, car le `traceparent` est capturé à l'écriture de l'événement. | Pour comprendre où passe le trafic et à quel étage une requête échoue. |
-| **Flux Asynchrones** | [`dashboards/async-flows.json`](dashboards/async-flows.json) | **Résilience & Event-Driven** : latence et débit de l'Outbox, jobs BullMQ, statut `job_audit`, streams Redis, Dead Letter Queues (DLQ) et notifications WebSocket. | Lors d'un retard de notification WebSocket, d'un blocage d'outbox ou d'un incident asynchrone. |
+| **Platform overview** | [`dashboards/overview.json`](dashboards/overview.json) | **Health and golden signals:** global HTTP and gRPC throughput, median (p50) and critical (p95) latency, errors per microservice and runner. | **Daily**, and **first** on any alert. |
+| **Infrastructure and databases** | [`dashboards/infra-db.json`](dashboards/infra-db.json) | **Persistence and containers:** pod status (crash loops, restarts), CPU and RAM, PostgreSQL connections and transactions per service, Redis metrics (`shared-infra`), PVC usage. | When the application is slow, a database runs out of connections or a pod is unstable. |
+| **Product and file storage** | [`dashboards/storage.json`](dashboards/storage.json) | **Product activity and S3 lifecycle:** business volumes (signups, events, posts, interactions), `ms-storage` gRPC uploads, antivirus scans and MinIO S3 usage. | To follow product adoption and investigate media processing failures. |
+| **Request flow** | [`dashboards/request-flow.json`](dashboards/request-flow.json) | **End-to-end path:** Service Map (api-gateway to `ms-*` over gRPC, runners, ws-service), throughput, latency and errors per hop. For the cascade of one `trace_id`, use "View related traces" from a widget in anomaly. The asynchronous section is built on `Consumer` and `Producer` spans: for each event type (`@type`), the service that emits it (outbox) and the ones that consume it (post-processors, workers, ws-service), with throughput and errors. The Service Map does not link these hops, because the `traceparent` is captured when the event is written. | To understand where traffic goes and at which hop a request fails. |
+| **Asynchronous flows** | [`dashboards/async-flows.json`](dashboards/async-flows.json) | **Resilience and event-driven flows:** outbox latency and throughput, BullMQ jobs, `job_audit` status, Redis streams, dead letter queues (DLQ) and WebSocket notifications. | When a WebSocket notification is late, the outbox is stuck or an asynchronous incident happens. |
 
 ---
 
-### 2. Matrice d'Aiguillage en Cas d'Alerte (Discord `#monitoring-alerts`)
+### 2. Alert triage (Discord)
 
-Dès qu'une alerte est notifiée sur le canal Discord `#monitoring-alerts` (Ticket 5.1) :
+When an alert reaches the Discord alert channels (see "Discord webhook payload" below):
 
-1. **Étape 1 — Isolation du service (`Vue d'ensemble`)** :
-   * Ouvrir le dashboard **Vue d'ensemble**.
-   * Vérifier le widget *Erreurs HTTP par service* et *Erreurs gRPC par service*.
-   * Si une dégradation de latence apparaît, identifier si elle est sur la couche HTTP Edge (`api-gateway`) ou inter-services (gRPC).
-2. **Étape 2 — Diagnostic approfondi** :
-   * **Si l'erreur concerne une base de données ou un pod qui redémarre** : basculer sur le dashboard **Infrastructure & Bases de Données**. Vérifier si une base sature ses connexions (`sum:postgresql.connections`) ou si un pod subit un OOMKilled (`kubernetes.containers.restarts`).
-   * **Si l'erreur concerne un upload d'image, un avatar ou une couverture d'événement** : basculer sur le dashboard **Métier & Stockage**. Vérifier les erreurs gRPC sur `ConfirmUpload` ou `GetUploadUrl`.
-   * **Si l'action métier a réussi mais que la notification ou l'effet de bord n'arrive pas** : inspecter les flux asynchrones et l'état des runners.
-3. **Étape 3 — Corrélation Traces & Logs** :
-   * Dans n'importe quel widget en anomalie, cliquer sur la barre ou le point d'erreur et choisir **"View related traces"**.
-   * La trace APM donne le détail ligne par ligne et les logs JSON corrélés (`trace_id`, `dd.trace_id`) sans quitter Datadog.
+1. **Step 1, isolate the service (Overview):**
+   * Open the **Overview** dashboard.
+   * Check the *HTTP errors per service* and *gRPC errors per service* widgets.
+   * If latency degrades, find out whether it is on the HTTP edge (`api-gateway`) or between services (gRPC).
+2. **Step 2, dig deeper:**
+   * **Database error or restarting pod:** switch to **Infrastructure and databases**. Check whether a database saturates its connections (`sum:postgresql.connections`) or a pod is OOMKilled (`kubernetes.containers.restarts`).
+   * **Image, avatar or event cover upload error:** switch to **Product and file storage**. Check the gRPC errors on `ConfirmUpload` or `GetUploadUrl`.
+   * **The business action succeeded but the notification or side effect never arrives:** inspect the asynchronous flows and the state of the runners.
+3. **Step 3, correlate traces and logs:**
+   * In any widget in anomaly, click the error bar or point and choose **"View related traces"**.
+   * The APM trace gives the details span by span, with the correlated JSON logs (`trace_id`, `dd.trace_id`), without leaving Datadog.
 
 ---
 
-### 3. Procédure de Synchronisation (Dashboard-as-Code)
+### 3. Updating a dashboard (dashboard as code)
 
-Tous les tableaux de bord sont versionnés dans ce dépôt Git dans le répertoire `infrastructure/monitoring/dashboards/`. Pour mettre à jour un dashboard dans Datadog :
+Every dashboard is versioned in `infrastructure/monitoring/dashboards/`, and Terraform pushes them to Datadog (see [`terraform/README.md`](terraform/README.md)). The CI runs `terraform apply` on merge when the repository variable `TF_APPLY_ENABLED` is `true` (it has been `true` since 2026-11-06). The repository wins: a change made only in the Datadog UI is overwritten by the next `apply`.
 
-1. Effectuer vos ajustements dans l'interface Datadog ou directement dans le fichier JSON.
-2. Exporter ou reporter le JSON dans `infrastructure/monitoring/dashboards/<nom>.json`.
-3. Valider la syntaxe JSON :
+1. Make your changes in the Datadog UI or directly in the JSON file.
+2. Copy the JSON into `infrastructure/monitoring/dashboards/<name>.json`.
+3. Check the JSON syntax:
    ```bash
-   python3 -m json.tool infrastructure/monitoring/dashboards/<nom>.json > /dev/null
+   python3 -m json.tool infrastructure/monitoring/dashboards/<name>.json > /dev/null
    ```
-4. Ouvrir une Pull Request pour revue d'équipe.
-5. Une fois la PR mergée, réimporter le JSON dans Datadog via le menu **`...` > "Import dashboard JSON"**.
+4. Open a pull request: the CI runs `terraform plan`. Read the plan before merging.
+5. Once merged, the CI runs `terraform apply` and updates Datadog.
 
-> **Terraform.** Cette réimportation manuelle est remplacée par Terraform dès que l'`apply` automatique est activé (variable de dépôt `TF_APPLY_ENABLED`). Mise en place, import des objets existants et dépannage : [`terraform/README.md`](terraform/README.md). Tant que la variable n'est pas à `true`, la procédure manuelle ci-dessus reste valable.
+If `TF_APPLY_ENABLED` is ever set back to something other than `true`, reimport the JSON by hand after the merge (Datadog menu **`...` > "Import dashboard JSON"**).
 
 ---
 
-### 4. Monitors (Monitor-as-Code)
+### 4. Monitors (monitor as code)
 
-Les monitors sont versionnés comme les dashboards, dans `infrastructure/monitoring/monitors/`. Même procédure qu'en section 3 : valider le JSON (`python3 -m json.tool`), PR, puis après merge créer ou mettre à jour le monitor dans Datadog (**Monitors > New Monitor > Import from JSON**). La synchronisation automatique passe par Terraform (voir [`terraform/README.md`](terraform/README.md)) : elle n'est active que lorsque `TF_APPLY_ENABLED` vaut `true`. Le canal de notification Discord (`#monitoring-alerts`, Ticket 5.1) est le webhook Datadog `discord-alerts` : les monitors le mentionnent avec `@webhook-discord-alerts` en fin de champ `message` dans le JSON (un handle ajouté à la main dans l'interface serait écrasé par l'`apply`).
+Monitors are versioned like dashboards, in `infrastructure/monitoring/monitors/`, and follow the same procedure as section 3 (validate the JSON with `python3 -m json.tool`, pull request, Terraform `apply` on merge). Notifications go to Discord through Datadog webhooks: each monitor mentions them in its `message` field in the JSON (a handle added by hand in the UI would be overwritten by the `apply`). Monitor names in Datadog are in French.
 
-| Monitor | Source | Condition | Pourquoi |
+| Monitor | Source | Condition | Why |
 | :--- | :--- | :--- | :--- |
-| **DLQ Redis Streams non vide** | [`monitors/redis-streams-dlq.json`](monitors/redis-streams-dlq.json) | `max(last_5m)` de `volontariapp.redis_streams.dlq_length` par `stream` supérieur à 0 | Un message en DLQ a épuisé ses tentatives et a été acquitté : l'événement n'a pas eu son effet. La DLQ n'est jamais purgée automatiquement : l'alerte dure jusqu'à un `XDEL` manuel (voir le runbook) et est renotifiée une fois par jour (24 h). Les messages sont gardés volontairement pour analyser l'échec : une DLQ peut rester non vide plusieurs jours sans urgence. |
-| **Messages en attente Redis Streams** | [`monitors/redis-streams-pending.json`](monitors/redis-streams-pending.json) | `min(last_15m)` de `volontariapp.redis_streams.pending` par `stream` et `group` supérieur à 100 (warning) ou 500 (critical) | Un groupe qui garde des messages non acquittés pendant 15 minutes entières est bloqué ou trop lent ; le `min` ignore les pics courts. |
-| **Erreurs serveur gRPC** | [`monitors/apm-error-rate-grpc.json`](monitors/apm-error-rate-grpc.json) | `sum(last_10m)` de `trace.grpc.server.request.errors` hors codes `rpc.grpc.status_code` 1, 3, 5, 6, 7, 9, 11, 16 (`NOT IN`), divisé par `trace.grpc.server.request.hits` + 100, par `service` et `resource_name`, supérieur à 5 % | Couvre les `ms-*`. Une alerte par service et par méthode gRPC. Les codes provoqués par l'appelant ne déclenchent rien ; tout le reste compte, y compris un code inattendu ou une erreur sans code, pour ne pas masquer une panne nouvelle. |
-| **Taux d'erreur APM, serveurs HTTP** | [`monitors/apm-error-rate-http.json`](monitors/apm-error-rate-http.json) | même requête sur `trace.http.server.request.*` | Couvre `api-gateway` et `ws-service`. |
-| **Taux d'erreur APM, consommateurs asynchrones** | [`monitors/apm-error-rate-consumer.json`](monitors/apm-error-rate-consumer.json) | même requête sur `trace.Consumer.*` | Couvre les workers, les post-processors et tout service qui consomme des messages. |
-| **Taux d'erreur APM, runners outbox** | [`monitors/apm-error-rate-producer.json`](monitors/apm-error-rate-producer.json) | même requête sur `trace.Producer.*` | Couvre les runners outbox. |
+| **Non-empty Redis Streams DLQ** | [`monitors/redis-streams-dlq.json`](monitors/redis-streams-dlq.json) | `max(last_5m)` of `volontariapp.redis_streams.dlq_length` by `stream` above 0 | A message in a DLQ has exhausted its retries and was acknowledged: the event did not have its effect. The DLQ is never purged automatically: the alert lasts until a manual `XDEL` (see the runbook) and is notified again once a day (24 h). Messages are kept on purpose to analyze the failure: a DLQ can stay non-empty for several days without urgency. |
+| **Pending Redis Streams messages** | [`monitors/redis-streams-pending.json`](monitors/redis-streams-pending.json) | `min(last_15m)` of `volontariapp.redis_streams.pending` by `stream` and `group` above 100 (warning) or 500 (critical) | A group that keeps unacknowledged messages for a full 15 minutes is stuck or too slow; `min` ignores short spikes. |
+| **gRPC server errors** | [`monitors/apm-error-rate-grpc.json`](monitors/apm-error-rate-grpc.json) | `sum(last_10m)` of `trace.grpc.server.request.errors` excluding `rpc.grpc.status_code` 1, 3, 5, 6, 7, 9, 11, 16 (`NOT IN`), divided by `trace.grpc.server.request.hits` + 100, by `service` and `resource_name`, above 5 % | Covers the `ms-*` services. One alert per service and gRPC method. Codes caused by the caller trigger nothing; everything else counts, including an unexpected code or an error without a code, so that a new failure is not hidden. |
+| **APM error rate, HTTP servers** | [`monitors/apm-error-rate-http.json`](monitors/apm-error-rate-http.json) | same query on `trace.http.server.request.*`, by `service` | Covers `api-gateway` and `ws-service`. |
+| **APM error rate, asynchronous consumers** | [`monitors/apm-error-rate-consumer.json`](monitors/apm-error-rate-consumer.json) | same query on `trace.Consumer.*`, by `service` | Covers the workers, the post-processors and any service that consumes messages. |
+| **APM error rate, outbox runners** | [`monitors/apm-error-rate-producer.json`](monitors/apm-error-rate-producer.json) | same query on `trace.Producer.*`, by `service` | Covers the outbox runners. |
 
-Ces métriques viennent de `@volontariapp/post-processors` 3.5.0 (ticket 6.3) et n'existent dans Datadog qu'une fois les runners mis à jour. Chaque instance d'un runner publie les mêmes jauges : agréger en `max by {stream, group}`, jamais en `sum` (sinon la valeur est multipliée par le nombre de pods). Une jauge absente signifie que la lecture Redis a échoué, pas que la file est vide ; `notify_no_data` est donc désactivé.
+The Redis Streams metrics come from `@volontariapp/post-processors` 3.5.0 and exist in Datadog only once the runners use that version. Every instance of a runner publishes the same gauges: aggregate with `max by {stream, group}`, never `sum` (otherwise the value is multiplied by the number of pods). A missing gauge means that the Redis read failed, not that the queue is empty; `notify_no_data` is therefore disabled.
 
-> Seuils de départ, non calibrés : le seuil de 500 messages en attente et la fenêtre de 15 minutes sont des valeurs prudentes choisies sans données de production. À ajuster après une semaine de métriques réelles. Le filtre `{*}` n'est pas restreint à un environnement : le tag `env` n'a pas été confirmé dans Datadog.
+> Starting thresholds, not calibrated: the 500 pending messages threshold and the 15-minute window are cautious values chosen without production data. Adjust them after a week of real metrics. The Redis Streams monitors use the `{*}` filter, not restricted to one environment: the `env` tag of these metrics was not confirmed in Datadog.
 
-#### Payload du webhook Discord
+#### Discord webhook payload
 
-Trois webhooks Datadog, un par niveau de gravité et un canal Discord chacun. Le handle d'un monitor est `@webhook-` suivi du nom du webhook ; il est écrit dans le bloc de l'état concerné du champ `message` (`{{#is_alert}}`, `{{#is_warning}}`, `{{#is_recovery}}`), car un handle placé dans un bloc ne part que pour cet état ([Datadog, variables](https://docs.datadoghq.com/monitors/notify/variables/)).
+Three Datadog webhooks, one per severity, each posting to its own Discord channel. A monitor handle is `@webhook-` followed by the webhook name; it is written in the block of the matching state in the `message` field (`{{#is_alert}}`, `{{#is_warning}}`, `{{#is_recovery}}`), because a handle placed in a block is only notified for that state ([Datadog, variables](https://docs.datadoghq.com/monitors/notify/variables/)).
 
-| Webhook Datadog | Handle | État du monitor | Couleur |
+| Datadog webhook | Handle | Monitor state | Color |
 | :--- | :--- | :--- | :--- |
-| `discord-alert` | `@webhook-discord-alert` | `is_alert` (critique) | rouge, `15158332` |
-| `discord-warn` | `@webhook-discord-warn` | `is_warning`, et `is_alert` du monitor DLQ | orange, `15105570` |
-| `discord-recovery` | `@webhook-discord-recovery` | `is_recovery` (tous les monitors) | vert, `3066993` |
+| `discord-alert` | `@webhook-discord-alert` | `is_alert` (critical) | red, `15158332` |
+| `discord-warn` | `@webhook-discord-warn` | `is_warning`, and `is_alert` of the DLQ monitor | orange, `15105570` |
+| `discord-recovery` | `@webhook-discord-recovery` | `is_recovery` (every monitor) | green, `3066993` |
 
-La DLQ non vide part sur `discord-warn` : elle peut rester non vide plusieurs jours sans urgence.
+The non-empty DLQ alert goes to `discord-warn`: a DLQ can stay non-empty for several days without urgency.
 
-Les payloads ne sont pas dans le dépôt : ils se règlent dans Datadog, **Integrations > Webhooks > Configuration > (nom du webhook) > Payload**. L'URL du webhook Discord (secret) est un autre champ de la même fiche et ne se copie jamais ici. Les trois payloads sont identiques, seule la valeur de `color` change. Payload de `discord-alert`, en place depuis le 2026-11-08 :
+The payloads are not in the repository: they are set in Datadog, **Integrations > Webhooks > Configuration > (webhook name) > Payload**. The Discord webhook URL (a secret) is another field of the same form and is never copied here. The three payloads are identical except for `color`. Payload of `discord-alert`, in place since 2026-11-08:
 
 ```json
 {
@@ -175,40 +180,40 @@ Les payloads ne sont pas dans le dépôt : ils se règlent dans Datadog, **Integ
 }
 ```
 
-- **Description** : `$TEXT_ONLY_MSG` reprend le champ `message` du monitor (explication et runbook). Datadog y ajoute à la suite ses propres liens (graphe, statut, édition, logs liés) et la mention du handle (`@webhook-discord-alert`, `-warn` ou `-recovery`) apparaît en clair.
-- **Lien du titre** : mène au monitor (`$ALERT_ID`) et non à la page d'événement (`$LINK`), qui n'indique pas d'où vient l'alerte. Le site Datadog de l'organisation est `us5` : un lien vers `app.datadoghq.com` (site US1) ne trouverait pas le monitor.
-- **Pas de champ Date** : `$DATE` est un timestamp en millisecondes, non formatable ; Discord affiche déjà l'heure du message.
-- **Couleur** : fixe par webhook (aucune variable Datadog connue pour la faire varier, non vérifié). C'est pourquoi il y a un webhook par gravité : la résolution passe par `discord-recovery` et s'affiche en vert au lieu de rester rouge.
-- **Graphe** : l'image vient de `$SNAPSHOT`. Elle n'apparaissait pas sur la notification de test du 2026-11-08 ; à confirmer sur une vraie alerte.
-- **Tester** : dans un monitor, **Test Notifications** poste un vrai message dans les canaux Discord (prévenir l'équipe avant). Vérifier un message par canal, avec la bonne couleur.
+- **Description:** `$TEXT_ONLY_MSG` repeats the `message` field of the monitor (explanation and runbook). Datadog appends its own links (graph, status, edit, related logs), and the handle (`@webhook-discord-alert`, `-warn` or `-recovery`) appears in clear text.
+- **Title link:** points to the monitor (`$ALERT_ID`), not to the event page (`$LINK`), which does not say where the alert comes from. The Datadog site of the organization is `us5`: a link to `app.datadoghq.com` (US1 site) would not find the monitor.
+- **No date field:** `$DATE` is a timestamp in milliseconds that cannot be formatted; Discord already shows the time of the message.
+- **Color:** fixed per webhook (no known Datadog variable can change it, not verified). This is why there is one webhook per severity: recovery goes through `discord-recovery` and shows in green instead of staying red.
+- **Graph:** the image comes from `$SNAPSHOT`. It did not show on the test notification of 2026-11-08; to be confirmed on a real alert.
+- **Testing:** in a monitor, **Test Notifications** posts a real message in the Discord channels (warn the team first). Check one message per channel, with the right color.
 
-#### Runbook Redis Streams
+#### Redis Streams runbook
 
-1. **Identifier le stream et le groupe** dans le titre de l'alerte (`stream`, `group`).
-2. **Alerte DLQ** : inspecter les derniers messages avec `XRANGE <stream>-dlq - + COUNT 10`. Chaque entrée porte `messageId`, `error`, `payload` et `timestamp`. Copier le `payload` avant toute action : ne jamais `XDEL` sans sauvegarde. Une erreur d'infrastructure (base ou Redis indisponible) ne va pas en DLQ ; une entrée en DLQ est donc une erreur métier ou un bug.
-3. **Alerte messages en attente** : `XPENDING <stream> <groupe>` pour le total, puis `XPENDING <stream> <groupe> - + 10` pour les identifiants et le consumer. Si un consumer est inactif depuis plus de 5 minutes, réclamer avec `XCLAIM <stream> <groupe> <consumer-sain> 300000 <messageId>`.
-4. **Corriger la cause racine** (bug du post-processor ou donnée invalide en base) avant de rejouer.
-5. **Rejouer** avec `XADD`, vérifier le traitement dans les logs, puis supprimer l'entrée de la DLQ et nettoyer les clés `retry:post-processor:<groupe>:<messageId>*`, et réconcilier la ligne `event_queue` ou `jobs_outbox` du service émetteur.
+1. **Identify the stream and the group** in the alert title (`stream`, `group`).
+2. **DLQ alert:** inspect the latest messages with `XRANGE <stream>-dlq - + COUNT 10`. Each entry carries `messageId`, `error`, `payload` and `timestamp`. Copy the `payload` before any action: never `XDEL` without a backup. An infrastructure error (database or Redis unavailable) does not go to the DLQ, so a DLQ entry is a business error or a bug.
+3. **Pending messages alert:** `XPENDING <stream> <group>` for the total, then `XPENDING <stream> <group> - + 10` for the IDs and the consumer. If a consumer has been idle for more than 5 minutes, claim with `XCLAIM <stream> <group> <healthy-consumer> 300000 <messageId>`.
+4. **Fix the root cause** (post-processor bug or invalid data in the database) before replaying.
+5. **Replay** with `XADD`, check the processing in the logs, then delete the DLQ entry, clean the `retry:post-processor:<group>:<messageId>*` keys, and reconcile the `event_queue` or `jobs_outbox` row of the emitting service.
 
-Le détail pas à pas, avec les commandes complètes, est dans la skill `volontariapp-async-remediation` du dépôt `meta`. Les responsables des alertes seront définis au ticket 5.11.
+The step-by-step procedure, with the full commands, is in the `volontariapp-async-remediation` skill of the `meta` repository. Alert owners are not defined yet.
 
-#### Monitors du taux d'erreur APM (ticket 5.2)
+#### APM error rate monitors
 
-Quatre monitors, un par famille de spans, car chaque famille a ses propres métriques `hits` et `errors`. Chacun est un monitor multi-alerte (`by {service}`) : le nom du service est dans le titre de l'alerte. Condition commune : `sum(last_10m):` erreurs `.as_count()` divisées par (hits `.as_count()` + 100), supérieur à 0,05, sur `env:prod`.
+Four monitors, one per span family, because each family has its own `hits` and `errors` metrics. Each one is a multi-alert monitor: the service name is in the alert title (`by {service}`, and `by {service,resource_name}` for gRPC). Common condition: `sum(last_10m):` errors `.as_count()` divided by (hits `.as_count()` + 100), above 0.05, on `env:prod`.
 
-- **Garde-fou de trafic** : le `+ 100` au dénominateur évite qu'un service quasi inactif sonne pour 1 erreur sur 2 requêtes. Avec ce terme, une alerte exige au moins 6 erreurs en 10 minutes, même sans autre trafic ; pour un service très sollicité, le seuil reste proche de 5 %.
-- **Pourquoi un monitor par famille** : un seul monitor devrait additionner des métriques de noms différents groupées par `service`. La documentation Datadog ne décrit pas ce cas (groupe absent d'un terme). Quatre requêtes simples évitent de le deviner.
-- **Monitor gRPC : codes d'erreur retenus** : le 2026-11-08, sur les 4 dernières heures de `env:prod`, les seules erreurs gRPC serveur observées portaient les codes 7 (permission refusée, plusieurs dizaines par point du graphe), 5 (introuvable) et 6 (déjà existant, un seul point). Aucune panne serveur. Le monitor exclut donc les codes provoqués par l'appelant (1, 3, 5, 6, 7, 9, 11, 16) avec `NOT IN` plutôt que de lister les codes à compter : un code inattendu ou une erreur sans code reste comptée. La requête `NOT IN` a été testée dans Metrics Explorer le 2026-11-08 ; sans ce filtre le monitor sonnait en continu sur du trafic normal. Le code 7 en continu n'est pas expliqué (source non identifiée) : à investiguer à part, il ne déclenche pas d'alerte.
-- **Pas d'alerte sur absence de données** (`notify_no_data: false`) : un service arrêté est un autre sujet (monitor de disponibilité). Un service sans erreur n'a pas de série `errors` et n'apparaît donc pas dans le résultat : c'est le comportement voulu, mais il n'est pas documenté explicitement.
-- **Famille et services couverts** : `trace.grpc.server.request.*` pour les `ms-*`, `trace.http.server.request.*` pour `api-gateway` et `ws-service`, `trace.Consumer.*` pour les workers, les post-processors et tout service qui consomme des messages, `trace.Producer.*` pour les runners outbox (noms issus de `dashboards/request-flow.json` et des opérations lues dans l'APM).
+- **Traffic guard:** the `+ 100` in the denominator prevents an almost idle service from alerting on 1 error out of 2 requests. With this term, an alert needs at least 6 errors in 10 minutes, even with no other traffic; for a busy service, the threshold stays close to 5 %.
+- **Why one monitor per family:** a single monitor would have to add metrics with different names grouped by `service`. The Datadog documentation does not describe this case (a group missing from one term). Four simple queries avoid guessing.
+- **gRPC monitor, error codes kept:** on 2026-11-08, over the last 4 hours of `env:prod`, the only gRPC server errors observed had codes 7 (permission denied, several dozen per graph point), 5 (not found) and 6 (already exists, a single point). No server failure. The monitor therefore excludes the codes caused by the caller (1, 3, 5, 6, 7, 9, 11, 16) with `NOT IN`, instead of listing the codes to count: an unexpected code or an error without a code still counts. The `NOT IN` query was tested in Metrics Explorer on 2026-11-08; without this filter the monitor fired continuously on normal traffic. The continuous code 7 is not explained (source not identified): to investigate separately, it does not trigger an alert.
+- **No alert on missing data** (`notify_no_data: false`): a stopped service is a different topic (availability monitor). A service without errors has no `errors` series and therefore does not appear in the result: this is the intended behavior, but it is not documented explicitly.
+- **Families and services covered:** `trace.grpc.server.request.*` for the `ms-*` services, `trace.http.server.request.*` for `api-gateway` and `ws-service`, `trace.Consumer.*` for the workers, the post-processors and any service that consumes messages, `trace.Producer.*` for the outbox runners (names taken from `dashboards/request-flow.json` and from the operations seen in APM).
 
-> À vérifier, non confirmé : `trace.Producer.errors` est supposé par analogie avec `trace.Consumer.errors` (seul `trace.Producer.hits` a été vu dans l'Explorer). Le seuil de 5 %, la fenêtre de 10 minutes et le terme `+ 100` sont des valeurs de départ : le ticket 5.10, qui devait les fixer, est introuvable. L'ordre d'évaluation est documenté par Datadog pour `sum` avec `.as_count()` (agrégation avant la division, voir [as_count() in Monitor Evaluations](https://docs.datadoghq.com/monitors/guide/as-count-in-monitor-evaluations/)), mais pas combiné à un terme constant et à `by {service}` : à tester sur un service en erreur.
+> To check, not confirmed: `trace.Producer.errors` is assumed by analogy with `trace.Consumer.errors` (only `trace.Producer.hits` was seen in the Explorer). The 5 % threshold, the 10-minute window and the `+ 100` term are starting values, not calibrated. The evaluation order is documented by Datadog for `sum` with `.as_count()` (aggregation before the division, see [as_count() in Monitor Evaluations](https://docs.datadoghq.com/monitors/guide/as-count-in-monitor-evaluations/)), but not combined with a constant term and `by {service}`: to test on a service in error.
 
-#### Runbook erreurs APM
+#### APM errors runbook
 
-1. **Lire le titre de l'alerte** : famille (gRPC, HTTP, consommateurs, outbox) et `service`.
-2. **Ouvrir l'APM** : Datadog, APM, Services, puis le service concerné. Regarder la courbe d'erreurs et le tableau des ressources triées par taux d'erreur pour trouver la route, le RPC ou le type de message en cause.
-3. **Lire une trace en erreur** : ouvrir une trace depuis cette ressource, repérer le span en rouge et son message d'exception.
-4. **Corréler avec les logs** : les logs portent `dd.trace_id` (voir « Corrélation Logs-Traces ») ; ouvrir les logs de la trace depuis le panneau de la trace.
-5. **Vérifier ce qui a changé** : dernier déploiement du service (ArgoCD), incident sur une dépendance (base de données, Redis, autre service).
-6. **Consommateurs et outbox** : si les erreurs viennent d'un post-processor, regarder aussi la DLQ (runbook Redis Streams ci-dessus) ; les erreurs d'infrastructure sont retentées et ne vont pas en DLQ.
+1. **Read the alert title:** family (gRPC, HTTP, consumers, outbox) and `service`.
+2. **Open APM:** Datadog, APM, Services, then the service. Look at the error curve and the resource table sorted by error rate to find the route, RPC or message type at fault.
+3. **Read a trace in error:** open a trace from that resource, find the red span and its exception message.
+4. **Correlate with the logs:** logs carry `dd.trace_id` (see "Log and trace correlation"); open the logs of the trace from the trace panel.
+5. **Check what changed:** latest deployment of the service (ArgoCD), incident on a dependency (database, Redis, another service).
+6. **Consumers and outbox:** if the errors come from a post-processor, also look at the DLQ (Redis Streams runbook above); infrastructure errors are retried and do not go to the DLQ.

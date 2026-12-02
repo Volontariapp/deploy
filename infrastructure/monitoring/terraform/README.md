@@ -1,44 +1,44 @@
-# Datadog en Terraform (dashboards et monitors)
+# Datadog with Terraform (dashboards and monitors)
 
-Les dashboards (`../dashboards/*.json`) et les monitors (`../monitors/*.json`) sont déclarés en Terraform : un fichier JSON déposé dans le dossier devient un objet Datadog, sans toucher aux fichiers `.tf`.
+The dashboards (`../dashboards/*.json`) and monitors (`../monitors/*.json`) are declared in Terraform: a JSON file dropped in the folder becomes a Datadog object, without touching the `.tf` files.
 
-## Comment ça fonctionne
+## How it works
 
 ```mermaid
 flowchart TD
-    A[PR avec un JSON] --> B[CI : plan]
-    B --> C[Review et merge]
-    C --> D[CI : apply]
-    D --> E[Datadog à jour]
+    A[PR with a JSON file] --> B[CI: plan]
+    B --> C[Review and merge]
+    C --> D[CI: apply]
+    D --> E[Datadog up to date]
 ```
 
-- `main.tf` boucle sur les fichiers avec `for_each = fileset(...)`. La clé de chaque ressource est le nom du fichier (par exemple `overview.json`).
-- Le state (la liste de ce que Terraform a créé) est stocké dans **HCP Terraform**, pas dans git. Sans lui, chaque exécution de la CI recréerait tous les objets en double.
-- Terraform s'exécute dans **GitHub Actions** (workflow `.github/workflows/terraform-datadog.yaml`). HCP ne fait que garder le state.
-- Le sens est unique : le dépôt gagne. Une modification faite dans l'interface Datadog sera écrasée au prochain `apply`.
+- `main.tf` loops over the files with `for_each = fileset(...)`. The key of each resource is the file name (for example `overview.json`).
+- The state (the list of what Terraform created) is stored in **HCP Terraform**, not in Git. Without it, every CI run would create every object again as a duplicate.
+- Terraform runs in **GitHub Actions** (workflow [`.github/workflows/terraform-datadog.yaml`](../../../.github/workflows/terraform-datadog.yaml)): `plan` on pull requests that touch `infrastructure/monitoring/` (called by `ci-lint.yaml`), `apply` on push to `main`. HCP only keeps the state.
+- Changes flow one way: the repository wins. A change made in the Datadog UI is overwritten by the next `apply`.
 
-## Mise en place (faite une fois)
+## Setup (done once)
 
 ### 1. HCP Terraform
 
-1. Organisation : `Volontariapp`.
-2. Workspace : `Volontariapp-deploy`, de type pilotage par la ligne de commande (CLI-driven).
-3. Settings > General > **Execution mode : Local**. Sans cela, HCP exécute Terraform lui-même, n'a pas les clés Datadog et le `plan` échoue avec `credentials are required unless validate = false`. Le mode par défaut du projet est Remote : il faut le changer explicitement et enregistrer.
-4. Settings > General > Remote state sharing : **Share with specific workspaces**, sans en ajouter (moindre privilège, aucun autre workspace n'a besoin de lire ce state).
-5. Jeton : page Tokens du compte, **Create an API token**. Ce jeton agit avec les droits du compte qui l'a créé.
+1. Organization: `Volontariapp`.
+2. Workspace: `Volontariapp-deploy`, CLI-driven.
+3. Settings > General > **Execution mode: Local**. Otherwise HCP runs Terraform itself, has no Datadog keys, and `plan` fails with `credentials are required unless validate = false`. The default mode of the project is Remote: change it explicitly and save.
+4. Settings > General > Remote state sharing: **Share with specific workspaces**, without adding any (least privilege, no other workspace needs to read this state).
+5. Token: account Tokens page, **Create an API token**. This token acts with the rights of the account that created it.
 
-### 2. Clés Datadog
+### 2. Datadog keys
 
-Dans Datadog, Organization Settings :
+In Datadog, Organization Settings:
 
-- une **API key** dédiée (nom conseillé : `terraform-deploy`), distincte de `k8s-agent` qui sert à l'agent du cluster ;
-- une **Application key** avec les droits d'écriture sur les monitors et les dashboards.
+- a dedicated **API key** (suggested name: `terraform-deploy`), separate from `k8s-agent`, which is used by the cluster agent;
+- an **Application key** with write access to monitors and dashboards.
 
-Le site est `us5` : l'URL de l'API est `https://api.us5.datadoghq.com/` (variable `datadog_api_url` dans `provider.tf`).
+The site is `us5`: the API URL is `https://api.us5.datadoghq.com/` (variable `datadog_api_url` in `provider.tf`).
 
-### 3. Secrets GitHub du dépôt `deploy`
+### 3. GitHub secrets of the `deploy` repository
 
-Les valeurs sont saisies par la personne concernée, jamais écrites dans un fichier ni dans une conversation. La commande demande la valeur en saisie masquée :
+The values are typed by the person in charge, never written to a file or into a conversation. The command prompts for the value with hidden input:
 
 ```bash
 gh secret set DD_API_KEY -R Volontariapp/deploy
@@ -46,29 +46,29 @@ gh secret set DD_APP_KEY -R Volontariapp/deploy
 gh secret set TF_API_TOKEN -R Volontariapp/deploy
 ```
 
-| Secret | Contenu | Lu par |
+| Secret | Content | Read by |
 | :--- | :--- | :--- |
-| `DD_API_KEY` | API key Datadog | le provider Datadog |
-| `DD_APP_KEY` | Application key Datadog | le provider Datadog |
-| `TF_API_TOKEN` | jeton API HCP Terraform | `hashicorp/setup-terraform`, pour se connecter au workspace |
+| `DD_API_KEY` | Datadog API key | the Datadog provider |
+| `DD_APP_KEY` | Datadog Application key | the Datadog provider |
+| `TF_API_TOKEN` | HCP Terraform API token | `hashicorp/setup-terraform`, to connect to the workspace |
 
-Vérification : `gh secret list -R Volontariapp/deploy` doit afficher les trois noms.
+Check: `gh secret list -R Volontariapp/deploy` must show the three names.
 
-### 4. Variable de dépôt `TF_APPLY_ENABLED`
+### 4. Repository variable `TF_APPLY_ENABLED`
 
-L'`apply` automatique au merge est **coupé par défaut**. Il ne s'active qu'avec la variable de dépôt `TF_APPLY_ENABLED` à `true` (Settings > Secrets and variables > Actions > Variables, ou `gh variable set TF_APPLY_ENABLED --body true -R Volontariapp/deploy`). À faire **après** l'import des objets existants (section suivante), jamais avant.
+The `apply` job runs only when the repository variable `TF_APPLY_ENABLED` is `true` (Settings > Secrets and variables > Actions > Variables, or `gh variable set TF_APPLY_ENABLED --body true -R Volontariapp/deploy`). It has been set to `true` since 2026-11-06. On a new setup, set it **after** importing the existing objects (next section), never before.
 
-## Ajouter, modifier, supprimer
+## Add, change, delete
 
-| Action | Geste |
+| Action | How |
 | :--- | :--- |
-| Ajouter un dashboard ou un monitor | déposer `nouveau.json` dans `../dashboards/` ou `../monitors/` |
-| Modifier | éditer le JSON |
-| Supprimer | supprimer le fichier : au prochain `apply`, l'objet est **détruit dans Datadog** |
+| Add a dashboard or a monitor | drop `new.json` in `../dashboards/` or `../monitors/` |
+| Change | edit the JSON |
+| Delete | delete the file: on the next `apply`, the object is **destroyed in Datadog** |
 
-Lire le résultat du `plan` dans la PR avant de merger : c'est lui qui annonce les créations, modifications et destructions.
+Read the `plan` output in the pull request before merging: it announces the creations, changes and destructions.
 
-Test en local (clés saisies sans les écrire dans un fichier) :
+Local test (keys typed without writing them to a file):
 
 ```bash
 read -rs DD_API_KEY && export DD_API_KEY
@@ -78,62 +78,62 @@ terraform init
 terraform plan
 ```
 
-## Rattacher les objets déjà présents dans Datadog (import)
+## Attaching objects that already exist in Datadog (import)
 
-Un objet créé à la main avant Terraform n'est pas dans le state. Le premier `plan` annonce alors `N to add` et un `apply` créerait un **doublon**. Il faut rattacher chaque objet existant avec `terraform import`, en donnant la clé de la ressource et l'identifiant Datadog (lu dans l'URL du dashboard ou du monitor) :
+An object created by hand before Terraform is not in the state. The first `plan` then announces `N to add`, and an `apply` would create a **duplicate**. Attach each existing object with `terraform import`, giving the resource key and the Datadog ID (read from the URL of the dashboard or monitor):
 
 ```bash
-terraform import 'datadog_dashboard_json.all["overview.json"]' <id-du-dashboard>
-terraform import 'datadog_monitor_json.all["redis-streams-dlq.json"]' <id-du-monitor>
+terraform import 'datadog_dashboard_json.all["overview.json"]' <dashboard-id>
+terraform import 'datadog_monitor_json.all["redis-streams-dlq.json"]' <monitor-id>
 ```
 
-Les guillemets simples protègent les crochets et les guillemets de la clé dans le shell. Critère de réussite : `terraform plan` affiche `0 to add` (les modifications éventuelles sont à lire une à une : un écart de format entre le JSON du dépôt et celui de Datadog peut apparaître).
+The single quotes protect the brackets and quotes of the key from the shell. Success criterion: `terraform plan` shows `0 to add` (read any remaining changes one by one: a format difference between the repository JSON and the Datadog JSON can show up).
 
-Alternative sans import : supprimer l'objet dans Datadog et laisser Terraform le recréer. Il reçoit alors un nouvel identifiant : l'URL du dashboard change et un monitor perd son historique. Le dashboard reste dans la Dashboard List de la status page : elle est gérée par `dashboard-list.tf` (section suivante).
+Alternative without import: delete the object in Datadog and let Terraform recreate it. It then gets a new ID: the dashboard URL changes and a monitor loses its history. The dashboard stays in the Dashboard List of the status page, which is managed by `dashboard-list.tf` (next section).
 
-Objets à supprimer dans Datadog avant le premier `apply`, un par fichier du dépôt (chercher par titre, ne toucher à aucun autre objet, ne garder aucun doublon) :
+Objects to delete in Datadog before the first `apply`, one per file of the repository (search by title, touch no other object, keep no duplicate). The titles are the literal French titles of the objects:
 
-| Fichier | Titre ou nom |
+| File | Title or name |
 | :--- | :--- |
-| `dashboards/overview.json` | Vue d'ensemble - Plateforme (Santé, Débit, Latence, Erreurs) |
-| `dashboards/infra-db.json` | Infrastructure & Bases de Données (Kubernetes, PostgreSQL, Redis, Stockage) |
-| `dashboards/storage.json` | Métier & Stockage de Fichiers (Activité Produit, ms-storage, Scans & Médias) |
-| `dashboards/request-flow.json` | Flux des Requêtes (api-gateway, ms-*, Outbox, Post-Processors, Workers) |
-| `dashboards/async-flows.json` | Flux Asynchrones (Outbox, BullMQ, Redis Streams & DLQ) |
-| `monitors/redis-streams-dlq.json` | [Volontariapp] DLQ Redis Streams non vide ({{stream.name}}) |
-| `monitors/redis-streams-pending.json` | [Volontariapp] Messages en attente Redis Streams ({{stream.name}} / {{group.name}}) |
+| `dashboards/overview.json` | `Vue d'ensemble - Plateforme (Santé, Débit, Latence, Erreurs)` |
+| `dashboards/infra-db.json` | `Infrastructure & Bases de Données (Kubernetes, PostgreSQL, Redis, Stockage)` |
+| `dashboards/storage.json` | `Métier & Stockage de Fichiers (Activité Produit, ms-storage, Scans & Médias)` |
+| `dashboards/request-flow.json` | `Flux des Requêtes (api-gateway, ms-*, Outbox, Post-Processors, Workers)` |
+| `dashboards/async-flows.json` | `Flux Asynchrones (Outbox, BullMQ, Redis Streams & DLQ)` |
+| `monitors/redis-streams-dlq.json` | `[Volontariapp] DLQ Redis Streams non vide ({{stream.name}})` |
+| `monitors/redis-streams-pending.json` | `[Volontariapp] Messages en attente Redis Streams ({{stream.name}} / {{group.name}})` |
 
-Une modification faite dans l'interface sur ces objets depuis leur import est perdue : le JSON du dépôt fait foi.
+Any change made in the UI to these objects since their import is lost: the repository JSON is the reference.
 
-## Dashboard List de la status page
+## Dashboard List of the status page
 
-`dashboard-list.tf` déclare la liste (`datadog_dashboard_list.status_page`) et y met **tous les dashboards** de `dashboards/`. Ajouter un fichier l'ajoute à la liste, en supprimer un l'en retire, et un dashboard recréé (nouvel identifiant) y reste. Le type de chaque élément est lu dans le champ `layout_type` du JSON (`free` donne `custom_screenboard`, `ordered` donne `custom_timeboard`).
+`dashboard-list.tf` declares the list (`datadog_dashboard_list.status_page`, named `Volontariapp`) and puts **every dashboard** of `dashboards/` in it. Adding a file adds it to the list, deleting one removes it, and a recreated dashboard (new ID) stays in it. The type of each item is read from the `layout_type` field of the JSON (`free` gives `custom_screenboard`, `ordered` gives `custom_timeboard`).
 
-La liste a été créée par Terraform le 2026-11-08 (identifiant `43251`, lu dans les logs de l'`apply`). Elle remplace l'ancienne liste faite à la main (`43089`), qui était vide : ses dashboards manuels avaient été supprimés quand Terraform a recréé les dashboards. L'ancienne liste n'est pas gérée par Terraform et ne se supprime pas toute seule : la supprimer dans l'interface (Dashboards, Dashboard Lists).
+The list was created by Terraform on 2026-11-08 (ID `43251`, read in the `apply` logs). It replaces the old hand-made list (`43089`), which was empty: its manual dashboards had been deleted when Terraform recreated the dashboards. The old list is not managed by Terraform and is not deleted automatically: delete it in the UI (Dashboards, Dashboard Lists).
 
-Le contenu de la liste est celui du dépôt : un dashboard ajouté à la main dans cette liste en sera retiré au prochain `apply`. Si la liste sort un jour du state, la rattacher plutôt que de la recréer, sinon l'adresse change : `terraform import datadog_dashboard_list.status_page <id>`.
+The content of the list is the repository's: a dashboard added to this list by hand is removed on the next `apply`. If the list ever leaves the state, attach it again rather than recreating it, otherwise its address changes: `terraform import datadog_dashboard_list.status_page <id>`.
 
-## Brancher une notification Discord sur un monitor
+## Wiring a Discord notification to a monitor
 
-Un monitor prévient par des mentions `@...` écrites dans son champ `message`. Sans mention, l'alerte se déclenche dans Datadog mais personne n'est notifié. Les monitors actuels portent un handle par état : `@webhook-discord-alert` dans `{{#is_alert}}`, `@webhook-discord-warn` dans `{{#is_warning}}` et `@webhook-discord-recovery` dans `{{#is_recovery}}` (détail dans `../README.md`, section Payload du webhook Discord).
+A monitor notifies through `@...` mentions written in its `message` field. Without a mention, the alert fires in Datadog but nobody is notified. The current monitors carry one handle per state: `@webhook-discord-alert` in `{{#is_alert}}`, `@webhook-discord-warn` in `{{#is_warning}}` and `@webhook-discord-recovery` in `{{#is_recovery}}` (details in `../README.md`, section "Discord webhook payload").
 
-1. Dans Datadog, créer l'intégration (webhook Discord) une seule fois. L'URL du webhook est un secret : elle reste dans Datadog et n'entre jamais dans le dépôt.
-2. Relever le handle que Datadog donne à cette intégration (de la forme `@...`, à lire dans l'interface).
-3. Ajouter ce handle au champ `message` du JSON du monitor **dans le dépôt**, par exemple dans le bloc `{{#is_alert}}...{{/is_alert}}`. Le handle n'est pas un secret.
-4. Ouvrir une PR : le `plan` annonce `1 to change`, puis l'`apply` met le monitor à jour sur place, sans le recréer.
+1. In Datadog, create the integration (Discord webhook) once. The webhook URL is a secret: it stays in Datadog and never enters the repository.
+2. Note the handle Datadog gives to this integration (of the form `@...`, read in the UI).
+3. Add this handle to the `message` field of the monitor JSON **in the repository**, for example in the `{{#is_alert}}...{{/is_alert}}` block. The handle is not a secret.
+4. Open a pull request: the `plan` announces `1 to change`, then the `apply` updates the monitor in place, without recreating it.
 
-À ne pas faire : ajouter la mention dans l'interface (elle est écrasée au prochain `apply`) ou copier le JSON exporté depuis Datadog (il contient des champs que le fichier du dépôt n'a pas, et cause des écarts permanents au `plan`). Un nouveau monitor porte sa mention dans son JSON dès la création.
+Do not: add the mention in the UI (it is overwritten by the next `apply`), or copy the JSON exported from Datadog (it contains fields that the repository file does not have, and causes permanent differences in the `plan`). A new monitor carries its mention in its JSON from creation.
 
-## Dépannage
+## Troubleshooting
 
-| Message | Cause | Correction |
+| Message | Cause | Fix |
 | :--- | :--- | :--- |
-| `Running plan in HCP Terraform` puis `credentials are required unless validate = false` | workspace en Remote | passer l'Execution mode en Local et enregistrer |
-| `N to add` alors que les objets existent déjà | objets non importés | section import ci-dessus |
-| `plan` en échec sur `init` | `TF_API_TOKEN` absent ou expiré | recréer le jeton, `gh secret set TF_API_TOKEN` |
+| `Running plan in HCP Terraform` then `credentials are required unless validate = false` | workspace in Remote mode | set Execution mode to Local and save |
+| `N to add` although the objects already exist | objects not imported | see the import section above |
+| `plan` fails on `init` | `TF_API_TOKEN` missing or expired | create a new token, `gh secret set TF_API_TOKEN` |
 
-## Limites connues
+## Known limits
 
-- Le comportement des `id` de widgets dans les dashboards n'est pas vérifié : un écart permanent au `plan` après import est possible.
-- Les droits exacts nécessaires à l'Application key n'ont pas été vérifiés dans la documentation Datadog.
-- Le jeton HCP actuel est un jeton utilisateur : un jeton limité au workspace serait préférable à terme.
+- The behavior of widget `id`s in dashboards is not verified: a permanent difference in the `plan` after import is possible.
+- The exact permissions needed by the Application key were not checked in the Datadog documentation.
+- The current HCP token is a user token: a token limited to the workspace would be better in the long run.
