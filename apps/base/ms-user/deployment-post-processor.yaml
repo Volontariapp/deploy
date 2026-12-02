@@ -59,7 +59,7 @@ spec:
               memory: 32Mi
       containers:
         - name: post-processor-user
-          image: ghcr.io/volontariapp/post-processor-user:sha-61c354c
+          image: ghcr.io/volontariapp/post-processor-user:sha-98c82ef
           imagePullPolicy: Always
           securityContext:
             allowPrivilegeEscalation: false
