@@ -36,7 +36,7 @@ spec:
         - name: ghcr-login
       containers:
         - name: api-gateway
-          image: ghcr.io/volontariapp/api-gateway:sha-72464ba
+          image: ghcr.io/volontariapp/api-gateway:sha-18b98e0
           imagePullPolicy: Always
           securityContext:
             allowPrivilegeEscalation: false
