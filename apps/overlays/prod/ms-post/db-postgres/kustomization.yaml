@@ -40,8 +40,8 @@ helmCharts:
           storageClass: local-path
         resources:
           limits:
-            cpu: 1500m
-            memory: 512Mi
+            cpu: 800m
+            memory: 256Mi
           requests:
             cpu: 100m
             memory: 128Mi

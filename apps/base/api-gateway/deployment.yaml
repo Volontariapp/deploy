@@ -112,14 +112,11 @@ spec:
                 command: ["sleep", "10"]
           resources:
             requests:
-              # Requete proche de l'usage sous charge (environ 410m par pod a 400 req/s) : sous contention
-              # du noeud, la part de CPU suit la requete. L'HPA vise une valeur absolue, pas un pourcentage.
-              cpu: 250m
+              cpu: 100m
               memory: 128Mi
             limits:
               cpu: 2000m
-              # 188 a 198 Mi mesures a 225 req/s avec --max-semi-space-size=16 : marge pour 300 req/s.
-              memory: 320Mi
+              memory: 256Mi
           volumeMounts:
             - name: tmp-volume
               mountPath: /tmp
