@@ -5,9 +5,11 @@ metadata:
   namespace: prod
 spec:
   hard:
-    # requests.memory : deja au-dessus de la memoire allouable du noeud (11,8 Gi), on ne le monte pas.
-    requests.memory: "12Gi"
+    # VM K3s redimensionnee le 2026-12-05 : 12 Gio / 4 vCPU (allocatable 11957Mi et 4000m), dont hors
+    # prod 524Mi et 400m (datadog, kube-system). Plafond reel pour prod : 11433Mi et 3600m.
+    # Utilise le 2026-12-05 : 8032Mi et 2925m, soit des marges de surge de 2208Mi (27 %) et 575m (20 %).
+    requests.memory: "10Gi"
+    requests.cpu: "3500m"
+    # Limits inchangees : le surengagement est normal (16256Mi de limits pour 11957Mi de RAM).
     limits.memory: "28Gi"
-    # Valeurs d'avant la rampe de charge : 1 replica par service, Neo4j 1000m / 1Gi, gateway 1 pod.
-    requests.cpu: "6"
     limits.cpu: "56"
