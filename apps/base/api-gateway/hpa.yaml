@@ -7,15 +7,10 @@ spec:
     apiVersion: apps/v1
     kind: Deployment
     name: api-gateway
-  # Pods chauds au repos : un pod neuf ajoute en plein palier recoit sa part du trafic
-  # avant d'etre optimise (JIT, connexions gRPC), voir docs montee-en-charge 02 section 4.
-  # 6 depuis la vague 1 : a 300 req/s l'HPA etait a 493m pour une cible de 500m et creait un
-  # 6e pod froid en plein palier (docs montee-en-charge 06).
-  # 7 et 7 depuis le 2026-11-09 : l'HPA ajoute un pod en plus de 60 s, et ce pod arrive froid ;
-  # il ne protege pas d'une rafale. Taille fixe tant que la gateway n'attend pas ses backends
-  # avant d'etre prete.
-  minReplicas: 7
-  maxReplicas: 7
+  # 1 pod depuis la fin de la montee en charge (cible 400 req/s abandonnee). Pour remonter :
+  # voir docs montee-en-charge (7 pods chauds a 300-400 req/s). min = max : un pod neuf arrive froid.
+  minReplicas: 1
+  maxReplicas: 1
   metrics:
     - type: Resource
       resource:

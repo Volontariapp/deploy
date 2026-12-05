@@ -166,9 +166,7 @@ spec:
             periodSeconds: 10
           resources:
             requests:
-              # Requete proche de l'usage sous charge (mesure a 400 req/s : 321m par pod) : sous contention
-              # du noeud, la part de CPU de chaque conteneur suit sa requete. Docs montee-en-charge.
-              cpu: 250m
+              cpu: 50m
               memory: 128Mi
             limits:
               cpu: 800m
