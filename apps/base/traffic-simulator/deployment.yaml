@@ -115,6 +115,20 @@ spec:
                 secretKeyRef:
                   name: traffic-simulator-admin
                   key: password
+            # Jeton Cloudflare Access (celui de nativapp), envoye seulement sur le depot presigne des
+            # photos : le stockage public repond 403 sans lui. Secret scelle traffic-simulator-cf-access
+            - name: CF_ACCESS_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: traffic-simulator-cf-access
+                  key: client-id
+                  optional: true
+            - name: CF_ACCESS_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: traffic-simulator-cf-access
+                  key: client-secret
+                  optional: true
             - name: LOCAL_ACTORS
               value: "20"
             - name: LOCAL_RADIUS_METERS
