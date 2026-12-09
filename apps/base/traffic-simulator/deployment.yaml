@@ -86,14 +86,14 @@ spec:
               value: "10"
             - name: SOCIAL_FOLLOW_PAUSE_MS
               value: "500"
-            # Activite de fond sur les posts des simulateurs, plus une rafale de 1000 actions toutes les 30 min
-            # (appels simultanes plafonnes a 250). Retirer AMBIENT_BURST_SIZE pour couper les pics.
+            # Activite de fond (likes et commentaires) sur les posts des simulateurs. En mode nearby, les
+            # 20 comptes locaux la portent : 1 action/s et pas de rafale suffisent a animer le fil.
             - name: AMBIENT_ACTIONS_PER_SEC
-              value: "20"
+              value: "1"
             - name: AMBIENT_COMMENT_PERCENT
               value: "15"
             - name: AMBIENT_BURST_SIZE
-              value: "1000"
+              value: "0"
             - name: AMBIENT_BURST_INTERVAL_MIN
               value: "30"
             - name: AMBIENT_MAX_CONCURRENCY
