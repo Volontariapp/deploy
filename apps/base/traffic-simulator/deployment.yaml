@@ -27,7 +27,7 @@ spec:
         - name: ghcr-login
       containers:
         - name: traffic-simulator
-          image: ghcr.io/volontariapp/traffic-simulator:sha-0582c62
+          image: ghcr.io/volontariapp/traffic-simulator:sha-30d6ed2
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false
