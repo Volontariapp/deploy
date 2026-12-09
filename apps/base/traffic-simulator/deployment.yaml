@@ -41,6 +41,12 @@ spec:
               value: "production"
             - name: API_GATEWAY_URL
               value: "http://api-gateway"
+            # Mode leger (VM de 4 vCPU) : seuls LOCAL_ACTORS comptes animent les alentours des vrais
+            # utilisateurs (positions lues avec le compte ADMIN). Pool principal, 20 arrondissements, graphe,
+            # activite de fond et reactions sont coupes : leurs variables ci-dessous sont ignorees.
+            # Repasser a "full" pour retrouver la charge complete.
+            - name: SIMULATOR_MODE
+              value: "nearby"
             - name: TICK_INTERVAL_MS
               value: "8000"
             - name: EVENT_LIFESPAN_SEC
@@ -110,7 +116,7 @@ spec:
                   name: traffic-simulator-admin
                   key: password
             - name: LOCAL_ACTORS
-              value: "200"
+              value: "20"
             - name: LOCAL_RADIUS_METERS
               value: "2000"
             - name: LOCAL_EVENTS_INTERVAL_SEC
